@@ -46,6 +46,7 @@ def main():
         attempts.append({"clips": paths[:2], "simple": True})
     if len(paths) == 1:
         attempts = [{"clips": paths, "simple": True}]
+    attempts.append({"clips": paths[:2], "simple": True, "no_text": True})
     result, last = None, None
     for extra in attempts:
         try:
