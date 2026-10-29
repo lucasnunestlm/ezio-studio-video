@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""GitHub Actions entry: fetch a render job from the studio, cut the Drive clips with edit.py, upload the result.
+
+Plan B chain (never give up on the first problem): skip clips that fail to download or open,
+retry the edit with lighter filters, then with fewer clips, and shrink the file if it is too big.
+"""
+import json, os, subprocess, sys, traceback, urllib.parse, urllib.request
+
+APP, JOB, TOKEN = os.environ["APP_URL"].rstrip("/"), os.environ["JOB_ID"], os.environ["JOB_TOKEN"]
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import edit  # noqa: E402
+
+MAX_BYTES = 55 * 1024 * 1024
+
+
+def url(action, **extra):
+    return f"{APP}/api/public/video-jobs/{action}?" + urllib.parse.urlencode({"id": JOB, "token": TOKEN, **extra})
+
+
+def download(i, clip):
+    path = os.path.abspath(f"work/clip{i}")
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url("file", fileId=clip["id"]), timeout=900) as r, open(path, "wb") as f:
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+            edit.probe(path)  # must be a readable video
+            return path
+        except Exception as e:  # noqa: BLE001
+            print(f"clip {i} attempt {attempt + 1} failed: {e}", flush=True)
+    return None
+
+
+def main():
+    spec = json.load(urllib.request.urlopen(url("spec"), timeout=60))
+    os.makedirs("work", exist_ok=True)
+    paths = [p for p in (download(i, c) for i, c in enumerate(spec["clips"])) if p]
+    if not paths:
+        raise RuntimeError("nenhum vídeo do Drive pôde ser aberto")
+    out = os.path.abspath("work/final.mp4")
+    base = {"target_seconds": spec.get("target_seconds", 30), "hook": spec.get("hook"), "captions": spec.get("captions"),
+            "quote": spec.get("quote"), "outro": spec.get("outro"), "brand": spec.get("brand"), "out": out, "preset": "medium"}
+    attempts = [{"clips": paths}, {"clips": paths, "simple": True}]
+    if len(paths) > 2:
+        attempts.append({"clips": paths[:2], "simple": True})
+    if len(paths) == 1:
+        attempts = [{"clips": paths, "simple": True}]
+    result, last = None, None
+    for extra in attempts:
+        try:
+            result = edit.build({**base, **extra})
+            break
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"edit failed ({'simples' if extra.get('simple') else 'completa'}, {len(extra['clips'])} clips): {e}", flush=True)
+    if result is None:
+        raise last or RuntimeError("edição falhou")
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    if os.path.getsize(out) > MAX_BYTES:
+        small = os.path.abspath("work/final_small.mp4")
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-c:v", "libx264", "-preset", "medium", "-b:v", "6M", "-maxrate", "7M", "-bufsize", "14M",
+                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", small], check=True)
+        out = small
+    data = open(out, "rb").read()
+    print(f"uploading {len(data)} bytes", flush=True)
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url("upload"), data=data, method="POST", headers={"Content-Type": "video/mp4", "Content-Length": str(len(data))})
+            print(urllib.request.urlopen(req, timeout=300).read().decode())
+            return
+        except urllib.error.HTTPError as e:
+            last = e
+            print(f"upload attempt {attempt + 1}: HTTP {e.code} {e.read()[:200]!r}", flush=True)
+            if e.code == 401:
+                break  # token already used: the video was accepted before
+        except Exception as e:  # noqa: BLE001
+            last = e
+            print(f"upload attempt {attempt + 1}: {e}", flush=True)
+    raise last
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:  # report to the studio so the routine retries another way
+        traceback.print_exc()
+        try:
+            body = json.dumps({"error": f"{type(e).__name__}: {e}"[:300]}).encode()
+            urllib.request.urlopen(urllib.request.Request(url("fail"), data=body, method="POST", headers={"Content-Type": "application/json"}), timeout=30)
+        finally:
+            sys.exit(1)
