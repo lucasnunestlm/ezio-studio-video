@@ -93,6 +93,8 @@ def build(spec):
     total = offset + XF
     # Overlays: hook, per-clip captions, motivational quote, outro.
     texts = []
+    if spec.get("no_text"):  # last-resort plan B: FFmpeg without text support still delivers the edited video
+        spec = {k: v for k, v in spec.items() if k not in ("hook", "captions", "quote", "outro", "brand")}
     if spec.get("hook"):
         texts.append(drawtext(text_file(workdir, "t_hook.txt", spec["hook"], 18), 0.2, 3.2, 84, "h*0.12", "white"))
     caps = spec.get("captions") or []
