@@ -1,0 +1,31 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { required: true, type: string }
+      token: { required: true, type: string }
+      app_url: { required: true, type: string }
+concurrency: { group: render, cancel-in-progress: false }
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mask job token
+        run: echo "::add-mask::${{ inputs.token }}"
+      - name: Install FFmpeg
+        run: |
+          # Plan B: if the static build download fails, use the system package.
+          if curl -fsSL --retry 3 https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz | tar xJ; then
+            sudo cp ffmpeg-*-static/ffmpeg ffmpeg-*-static/ffprobe /usr/local/bin/
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          fi
+          ffmpeg -version | head -1
+      - name: Render and upload
+        env:
+          APP_URL: ${{ inputs.app_url }}
+          JOB_ID: ${{ inputs.job_id }}
+          JOB_TOKEN: ${{ inputs.token }}
+        run: python3 run_job.py
