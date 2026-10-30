@@ -14,6 +14,7 @@ spec = {
 Always outputs 1080x1920 (9:16), 30 fps, H.264 + AAC, ~target_seconds long.
 """
 import json, os, random, subprocess, sys, textwrap
+from framing import landscape_filters
 
 W, H, FPS, XF = 1080, 1920, 30, 0.6
 FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "Anton-Regular.ttf")
@@ -24,6 +25,21 @@ def probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", path], capture_output=True, text=True, check=True)
     info = json.loads(out.stdout)
     return float(info["format"]["duration"]), any(s["codec_type"] == "audio" for s in info.get("streams", []))
+
+
+def is_landscape(path):
+    result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                             "stream=width,height,sample_aspect_ratio:stream_side_data=rotation", "-of", "json", path],
+                            capture_output=True, text=True, check=True)
+    stream = json.loads(result.stdout)["streams"][0]
+    width, height = stream["width"], stream["height"]
+    sar = stream.get("sample_aspect_ratio", "1:1").split(":")
+    if len(sar) == 2 and all(v.isdigit() for v in sar) and int(sar[1]):
+        width *= int(sar[0]) / int(sar[1])
+    rotation = next((s.get("rotation", 0) for s in stream.get("side_data_list", []) if "rotation" in s), 0)
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    return width > height
 
 
 def plan_cuts(clips, target, rnd):
@@ -74,8 +90,13 @@ def build(spec):
         args += ["-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", path]
         zoom = "z='min(1+0.0012*on,1.10)'" if i % 2 == 0 else "z='max(1.10-0.0012*on,1.0)'"
         motion = "" if simple else f"zoompan={zoom}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},"
-        fv.append(f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={FPS},"
-                  f"{motion}"
+        if is_landscape(path):
+            fv.extend(landscape_filters(i, W, H, dur, simple, FPS))
+            source = f"[framed{i}]"
+            motion = ""
+        else:
+            source = f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={FPS},"
+        fv.append(f"{source}{motion}"
                   f"eq=contrast=1.08:saturation=1.15:brightness=0.01,format=yuv420p,trim=duration={dur:.3f},setpts=PTS-STARTPTS[v{i}]")
         if has_audio:
             fa.append(f"[{i}:a]aformat=sample_rates=44100:channel_layouts=stereo,atrim=duration={dur:.3f},asetpts=PTS-STARTPTS,volume=0.9[a{i}]")
@@ -112,7 +133,13 @@ def build(spec):
         # Discreet signature (vinheta) during the whole video, top-right.
         bf = text_file(workdir, "t_brand.txt", spec["brand"], 40)
         texts.append(f"drawtext=fontfile='{esc_path(FONT)}':textfile='{bf}':fontsize=40:fontcolor=0xF5C451@0.75:x=w-text_w-48:y=64:borderw=3:bordercolor=black@0.6:enable='between(t,3.2,{total - 2.6:.2f})'")
-    post = ",".join(["vignette=PI/5"] + texts + [f"fade=t=in:st=0:d=0.4,fade=t=out:st={total - 0.5:.2f}:d=0.5"])
+    look = ["vignette=PI/5"]
+    if not simple:
+        # Full edit: crisper image, warm cinematic grade, light film grain, a quick flash on each cut and a retention progress bar.
+        look = ["unsharp=5:5:0.6:5:5:0.0", "colorbalance=rs=0.03:gs=0.0:bs=-0.04:rh=0.02:bh=-0.03", "vignette=PI/5", "noise=alls=5:allf=t"]
+        look += [f"drawbox=x=0:y=0:w=iw:h=ih:color=white@0.28:t=fill:enable='between(t,{st:.2f},{st + 0.09:.2f})'" for st in [s + XF / 2 for s in starts[1:]]]
+    bar = [] if simple else [f"drawbox=x=0:y=ih-14:w='iw*t/{total:.3f}':h=14:color=0xF5C451@0.9:t=fill"]
+    post = ",".join(look + texts + bar + [f"fade=t=in:st=0:d=0.4,fade=t=out:st={total - 0.5:.2f}:d=0.5"])
     fv.append(f"[{prev_v}]{post}[vout]")
     # Sound design: original audio + low background music (ducked under speech) + subtle whoosh on each cut + soft impact on the hook.
     fa.append(f"[{prev_a}]afade=t=in:st=0:d=0.3,volume=1.0[orig]")
