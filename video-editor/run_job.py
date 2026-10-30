@@ -60,7 +60,9 @@ def main():
     print(json.dumps(result, ensure_ascii=False), flush=True)
     if os.path.getsize(out) > MAX_BYTES:
         small = os.path.abspath("work/final_small.mp4")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-c:v", "libx264", "-preset", "medium", "-b:v", "6M", "-maxrate", "7M", "-bufsize", "14M",
+        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out], capture_output=True, text=True, check=True).stdout.strip() or 30)
+        kbps = max(800, min(6000, int(MAX_BYTES * 8 * 0.9 / dur / 1000) - 128))  # fits any length under the size limit
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-c:v", "libx264", "-preset", "medium", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k",
                         "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-movflags", "+faststart", small], check=True)
         out = small
     data = open(out, "rb").read()
