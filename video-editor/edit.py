@@ -51,7 +51,7 @@ def plan_cuts(clips, target, rnd):
     remaining = total_needed
     for i, (path, dur, has_audio) in enumerate(clips):
         left = n - i
-        want = remaining if left == 1 else max(4.0, min(10.0, rnd.uniform(base * 0.7, base * 1.3)))
+        want = remaining if left == 1 else max(4.0, min(max(10.0, base * 1.3), rnd.uniform(base * 0.7, base * 1.3)))
         want = min(want, dur - 0.2, remaining - 4.0 * (left - 1)) if left > 1 else min(want, dur - 0.2)
         want = max(2.0, want)
         start = rnd.uniform(0, max(0.0, dur - want - 0.1))
