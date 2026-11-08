@@ -1,0 +1,40 @@
+name: curiosity
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { required: true, type: string }
+      token: { required: true, type: string }
+      app_url: { required: true, type: string }
+concurrency: { group: curiosity-render, cancel-in-progress: false }
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mask job token
+        run: echo "::add-mask::${{ inputs.token }}"
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install free renderer and narration
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq blender ffmpeg espeak-ng fonts-dejavu-core
+          pip install -r video-editor/narration-requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: kokoro-model-files-v1.1-verified
+      - name: Verify narration models
+        run: |
+          mkdir -p models
+          test -f models/kokoro-v1.0.onnx || curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx -o models/kokoro-v1.0.onnx
+          test -f models/voices-v1.0.bin || curl -fL --retry 2 https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin -o models/voices-v1.0.bin
+          echo 'beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a  models/kokoro-v1.0.onnx' | sha256sum -c
+          echo 'bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d  models/voices-v1.0.bin' | sha256sum -c
+      - name: Render and return video
+        env:
+          APP_URL: ${{ inputs.app_url }}
+          JOB_ID: ${{ inputs.job_id }}
+          JOB_TOKEN: ${{ inputs.token }}
+        run: python video-editor/curiosity_job.py
