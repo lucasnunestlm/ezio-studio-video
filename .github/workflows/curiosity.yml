@@ -19,7 +19,7 @@ jobs:
       - name: Install free renderer and narration
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq blender ffmpeg espeak-ng fonts-dejavu-core
+          sudo apt-get install -y -qq blender ffmpeg espeak-ng fonts-dejavu-core libegl1 libgl1-mesa-dri
           pip install -r video-editor/narration-requirements.txt
       - uses: actions/cache@v4
         with:
@@ -37,4 +37,5 @@ jobs:
           APP_URL: ${{ inputs.app_url }}
           JOB_ID: ${{ inputs.job_id }}
           JOB_TOKEN: ${{ inputs.token }}
+          LIBGL_ALWAYS_SOFTWARE: '1'
         run: python video-editor/curiosity_job.py
