@@ -39,3 +39,14 @@ jobs:
           JOB_TOKEN: ${{ inputs.token }}
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: python video-editor/curiosity_job.py
+      - name: Preserve visual inspection images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: curiosity-visual-inspection-${{ inputs.job_id }}
+          path: |
+            work/inspection/*.png
+            work/contact-sheet-*.jpg
+            work/cover.jpg
+          if-no-files-found: ignore
+          retention-days: 7

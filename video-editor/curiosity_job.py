@@ -8,6 +8,7 @@ import urllib.request
 from pathlib import Path
 from narration import generate
 from curiosity_filters import picture_filters
+from curiosity_quality import FPS, verify_video
 
 HERE = Path(__file__).resolve().parent
 
@@ -31,8 +32,12 @@ def assemble(spec, model_dir, work, blender="blender"):
     subtitle.write_text("\n\n".join(f"{i+1}\n{stamp(i*duration/len(scenes))} --> {stamp((i+1)*duration/len(scenes))}\n{s['text']}" for i, s in enumerate(scenes)), encoding="utf-8")
     out = work / "final.mp4"
     filters = picture_filters(subtitle, duration)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "12", "-i", str(work / "frames/frame-%04d.png"), "-i", str(work / "voice.wav"), "-vf", filters, "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,apad=whole_dur={duration}", "-t", str(duration), "-r", "24", "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-movflags", "+faststart", str(out)], check=True)
-    metadata = {**speech, "render_seconds": time.monotonic() - started, "target_seconds": target, "width": 720, "height": 1280, "renderer": "blender-controlled-primitives", "sha256": hashlib.sha256(out.read_bytes()).hexdigest()}
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(work / "frames/frame-%04d.png"), "-i", str(work / "voice.wav"), "-vf", filters, "-af", f"loudnorm=I=-16:TP=-1.5:LRA=11,apad=whole_dur={duration}", "-t", str(duration), "-r", str(FPS), "-c:v", "libx264", "-preset", "fast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-movflags", "+faststart", str(out)], check=True)
+    probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(out)]))
+    verified = verify_video(probe, duration)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(out), "-vf", "fps=1/2,scale=216:384,tile=5x5", "-fps_mode", "vfr", str(work / "contact-sheet-%03d.jpg")], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(out), "-frames:v", "1", str(work / "cover.jpg")], check=True)
+    metadata = {**speech, **verified, "render_seconds": time.monotonic() - started, "target_seconds": target, "renderer": "blender-controlled-primitives", "sha256": hashlib.sha256(out.read_bytes()).hexdigest()}
     (work / "result.json").write_text(json.dumps(metadata))
     return out, metadata
 
