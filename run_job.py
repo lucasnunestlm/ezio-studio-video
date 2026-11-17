@@ -18,14 +18,20 @@ def url(action, **extra):
     return f"{APP}/api/public/video-jobs/{action}?" + urllib.parse.urlencode({"id": JOB, "token": TOKEN, **extra})
 
 
-def download(i, clip):
-    path = os.path.abspath(f"work/clip{i}")
+def download(i, clip, music=False):
+    path = os.path.abspath(f"work/{'music' if music else 'clip'}{i}")
     for attempt in range(3):
         try:
             with urllib.request.urlopen(url("file", fileId=clip["id"]), timeout=900) as r, open(path, "wb") as f:
+                size = 0
                 while chunk := r.read(1 << 20):
+                    size += len(chunk)
+                    if music and size > 100 * 1024 * 1024:
+                        raise ValueError("music exceeds 100 MB")
                     f.write(chunk)
-            edit.probe(path)  # must be a readable video
+            duration, has_audio = edit.probe(path)
+            if duration <= 0 or (music and not has_audio):
+                raise ValueError("unreadable media")
             return path
         except Exception as e:  # noqa: BLE001
             print(f"clip {i} attempt {attempt + 1} failed: {e}", flush=True)
@@ -35,11 +41,18 @@ def download(i, clip):
 def main():
     spec = json.load(urllib.request.urlopen(url("spec"), timeout=60))
     os.makedirs("work", exist_ok=True)
-    paths = [p for p in (download(i, c) for i, c in enumerate(spec["clips"])) if p]
+    downloaded = [(download(i, c), (spec.get("captions") or [])[i] if i < len(spec.get("captions") or []) else "") for i, c in enumerate(spec["clips"])];
+    paths = [p for p, _ in downloaded if p]
+    captions = [caption for p, caption in downloaded if p]
+    mode = edit.audio_mode(spec)
+    music = download(0, spec["music_track"], music=True) if mode == "music" and spec.get("music_track") else None
+    if spec.get("music_required") and not music:
+        raise RuntimeError("A música da pasta não pôde ser aberta; o vídeo não será entregue sem trilha")
     if not paths:
         raise RuntimeError("nenhum vídeo do Drive pôde ser aberto")
     out = os.path.abspath("work/final.mp4")
-    base = {"target_seconds": spec.get("target_seconds", 30), "hook": spec.get("hook"), "captions": spec.get("captions"),
+    base = {"target_seconds": spec.get("target_seconds", 30), "hook": spec.get("hook"), "captions": captions, "music": music,
+            "seed": spec.get("seed"), "audio_mode": mode, "music_required": spec.get("music_required", False), "style_variant": spec.get("style_variant", 0),
             "quote": spec.get("quote"), "outro": spec.get("outro"), "brand": spec.get("brand"), "out": out, "preset": "medium"}
     attempts = [{"clips": paths}, {"clips": paths, "simple": True}]
     if len(paths) > 2:
@@ -47,6 +60,8 @@ def main():
     if len(paths) == 1:
         attempts = [{"clips": paths, "simple": True}]
     attempts.append({"clips": paths[:2], "simple": True, "no_text": True})
+    if music and not spec.get("music_required"):
+        attempts.append({"clips": paths[:2], "simple": True, "music": None})
     result, last = None, None
     for extra in attempts:
         try:
@@ -60,8 +75,10 @@ def main():
     print(json.dumps(result, ensure_ascii=False), flush=True)
     if os.path.getsize(out) > MAX_BYTES:
         small = os.path.abspath("work/final_small.mp4")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-c:v", "libx264", "-preset", "medium", "-b:v", "6M", "-maxrate", "7M", "-bufsize", "14M",
-                        "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", small], check=True)
+        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", out], capture_output=True, text=True, check=True).stdout.strip() or 30)
+        kbps = max(800, min(6000, int(MAX_BYTES * 8 * 0.9 / dur / 1000) - 128))  # fits any length under the size limit
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", out, "-c:v", "libx264", "-preset", "medium", "-b:v", f"{kbps}k", "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k",
+                        "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-movflags", "+faststart", small], check=True)
         out = small
     data = open(out, "rb").read()
     print(f"uploading {len(data)} bytes", flush=True)
